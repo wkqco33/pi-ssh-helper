@@ -152,7 +152,7 @@ export function registerExecTool(pi: ExtensionAPI): void {
           ok: succeeded,
           summary: succeeded
             ? `${profile.alias}${container === undefined ? '' : ` (container ${container.name})`}: command succeeded (${run.durationMs}ms)`
-            : `${profile.alias}${container === undefined ? '' : ` (container ${container.name})`}: command failed (${sshFailureMessage(run.stderr, run.code, run.timedOut)})`,
+            : `${profile.alias}${container === undefined ? '' : ` (container ${container.name})`}: command failed (${sshFailureMessage(run.stderr, run.code, run.timedOut, run.cancelled)})`,
           data,
           evidence: [
             {
@@ -175,8 +175,12 @@ export function registerExecTool(pi: ExtensionAPI): void {
             ? []
             : [
                 {
-                  code: run.timedOut ? 'SSH_TIMEOUT' : 'REMOTE_COMMAND_FAILED',
-                  message: sshFailureMessage(run.stderr, run.code, run.timedOut),
+                  code: run.cancelled
+                    ? 'SSH_CANCELLED'
+                    : run.timedOut
+                      ? 'SSH_TIMEOUT'
+                      : 'REMOTE_COMMAND_FAILED',
+                  message: sshFailureMessage(run.stderr, run.code, run.timedOut, run.cancelled),
                   severity: 'error' as const,
                 },
               ],

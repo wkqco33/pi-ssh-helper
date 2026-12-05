@@ -1,3 +1,5 @@
+import { shQuote } from './quote.ts';
+
 /**
  * What the remote side actually has.
  *
@@ -12,7 +14,11 @@ export const CAPABILITY_KEYS = [
   'os',
   'arch',
   'bash',
+  'git',
   'python3',
+  'uv',
+  'cargo',
+  'rustc',
   'ros2',
   'colcon',
   'rsync',
@@ -39,7 +45,11 @@ const PROBE_LINES: ReadonlyArray<readonly [CapabilityKey, string]> = [
   ['os', 'uname -s 2>/dev/null'],
   ['arch', 'uname -m 2>/dev/null'],
   ['bash', 'command -v bash 2>/dev/null'],
+  ['git', 'command -v git 2>/dev/null'],
   ['python3', 'command -v python3 2>/dev/null'],
+  ['uv', 'command -v uv 2>/dev/null'],
+  ['cargo', 'command -v cargo 2>/dev/null'],
+  ['rustc', 'command -v rustc 2>/dev/null'],
   ['ros2', 'command -v ros2 2>/dev/null'],
   ['colcon', 'command -v colcon 2>/dev/null'],
   ['rsync', 'command -v rsync 2>/dev/null'],
@@ -53,8 +63,14 @@ function printfLine(key: string, expression: string): string {
 }
 
 /** POSIX-only probe used by the lightweight host status tool. */
-export function buildProbeScript(): string {
-  return PROBE_LINES.map(([key, expression]) => printfLine(key, expression)).join('; ');
+export function buildProbeScript(workdir?: string): string {
+  const lines = PROBE_LINES.map(([key, expression]) => printfLine(key, expression));
+  if (workdir !== undefined && workdir !== '') {
+    lines.push(
+      `printf '%s=%s\\n' workdir_exists "$([ -d ${shQuote(workdir)} ] && printf yes || printf no)"`,
+    );
+  }
+  return lines.join('; ');
 }
 
 /** Probe plus versions and installed distributions, used by the details tool. */
@@ -76,6 +92,13 @@ function parseKeyValues(stdout: string): Map<string, string> {
     values.set(line.slice(0, separator), line.slice(separator + 1).trim());
   }
   return values;
+}
+
+export function parseWorkdirExists(stdout: string): boolean | undefined {
+  const value = parseKeyValues(stdout).get('workdir_exists');
+  if (value === 'yes') return true;
+  if (value === 'no') return false;
+  return undefined;
 }
 
 /** Normalizes a probe result; a missing key is reported as absent, not as unknown. */
@@ -102,11 +125,16 @@ export function parseInspection(stdout: string): CapabilityReport {
 }
 
 /** Human-readable gaps, so a tool can name what is missing instead of failing later. */
-export function describeGaps(capabilities: Capabilities): string[] {
+export function describeGaps(
+  capabilities: Capabilities,
+  options: { expectRos?: boolean } = {},
+): string[] {
   const gaps: string[] = [];
   if (capabilities.bash === '')
     gaps.push('bash is missing, so the remote command wrapper cannot run');
-  if (capabilities.ros2 === '')
+  const hasAnyHelperToolchain =
+    capabilities.ros2 !== '' || capabilities.python3 !== '' || capabilities.cargo !== '';
+  if (capabilities.ros2 === '' && (options.expectRos === true || !hasAnyHelperToolchain))
     gaps.push('ros2 CLI is missing, so ROS helper tools cannot run remotely');
   return gaps;
 }

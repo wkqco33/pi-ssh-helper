@@ -14,6 +14,7 @@ import {
   buildProbeScript,
   parseCapabilities,
   parseInspection,
+  parseWorkdirExists,
   type CapabilityReport,
   type Capabilities,
 } from './capability.ts';
@@ -273,6 +274,36 @@ export async function runSshCommand(
 }
 
 /**
+ * Closes any cached or active ControlMaster socket for `profile`.
+ *
+ * Useful when a robot reboots or switches networks and an idle `ControlPersist`
+ * socket would otherwise linger until `ServerAliveInterval` expires.
+ */
+export async function closeControlMaster(
+  profile: RemoteProfile,
+  controlDir?: string,
+): Promise<boolean> {
+  const dir = controlDir ?? defaultControlDirPath();
+  const key = masterKey(profile, dir);
+  const existing = warmMasters.get(key);
+  if (existing) {
+    warmMasters.delete(key);
+    existing.controller.abort();
+  }
+  const args = ['-o', 'BatchMode=yes', '-o', `ControlPath=${join(dir, '%C')}`, '-O', 'exit'];
+  if (profile.port !== undefined) args.push('-p', String(profile.port));
+  if (profile.identityFile !== undefined) args.push('-i', profile.identityFile);
+  if (profile.proxyJump !== undefined) args.push('-J', profile.proxyJump);
+  args.push(sshDestination(profile));
+  try {
+    const result = await runLocalCommand('ssh', args, { cwd: homedir(), timeoutMs: 5_000 });
+    return result.code === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The transport `pi-helper-core` routes every helper command through.
  *
  * Two details carry the design:
@@ -291,13 +322,14 @@ export function createSshTransport(options: SshTransportOptions): CommandTranspo
     mapCwd: (cwd) => toRemotePath(cwd, { localRoot, remoteRoot: remoteRootOf(profile) }),
     async exec(spec: CommandSpec): Promise<RunResult> {
       const container = containerOf(profile);
+      const mergedEnv = { ...profile.env, ...forwardableEnv(spec.env) };
       const command = container
         ? wrapContainer(
             buildRemoteScript({
               // `docker exec -w` sets the directory, so no inner `cd` is needed.
               cwd: '',
               prelude: profile.prelude,
-              env: forwardableEnv(spec.env),
+              env: mergedEnv,
               executable: spec.executable,
               args: spec.args,
             }),
@@ -308,7 +340,7 @@ export function createSshTransport(options: SshTransportOptions): CommandTranspo
         : buildRemoteCommand({
             cwd: spec.cwd,
             prelude: profile.prelude,
-            env: forwardableEnv(spec.env),
+            env: mergedEnv,
             executable: spec.executable,
             args: spec.args,
           });
@@ -326,6 +358,7 @@ export function createSshTransport(options: SshTransportOptions): CommandTranspo
 export interface ProbeOutcome {
   result: RunResult;
   capabilities: Capabilities;
+  workdirExists?: boolean;
 }
 
 export interface InspectionOutcome extends ProbeOutcome {
@@ -340,14 +373,20 @@ export interface InspectionOutcome extends ProbeOutcome {
  * command — the probe would be measuring a different shell than the one used.
  */
 export function remoteProbeCommand(profile: RemoteProfile, script: string): string {
+  const envExports = Object.entries(profile.env).map(
+    ([name, value]) => `export ${name}=${shQuote(value)}`,
+  );
   const prelude = profile.prelude.map((line) => line.trim()).filter((line) => line !== '');
-  const body = prelude.length === 0 ? script : [...prelude, script].join(' && ');
+  const setup = [...envExports, ...prelude];
+  // Group `script` so a failing prelude aborts the whole `;`-separated probe
+  // instead of only skipping its first statement.
+  const body = setup.length === 0 ? script : [...setup, `{ ${script}; }`].join(' && ');
   const container = containerOf(profile);
   if (container !== undefined) {
     // The probe has to measure the same environment the commands will run in.
     return wrapContainer(body, container.workdir, container);
   }
-  return prelude.length === 0 ? script : `bash -lc ${shQuote(body)}`;
+  return setup.length === 0 ? script : `bash -lc ${shQuote(body)}`;
 }
 
 /** Cheap reachability + capability probe, safe to call before deciding anything. */
@@ -359,14 +398,64 @@ export async function probeHost(
   const result = await runSshCommand(
     profile,
     controlDir,
-    remoteProbeCommand(profile, buildProbeScript()),
+    remoteProbeCommand(profile, buildProbeScript(remoteRootOf(profile))),
     {
       timeoutMs: options.timeoutMs ?? 20_000,
       maxBytes: 64 * 1024,
       signal: options.signal,
     },
   );
-  return { result, capabilities: parseCapabilities(result.stdout) };
+  return {
+    result,
+    capabilities: parseCapabilities(result.stdout),
+    workdirExists: parseWorkdirExists(result.stdout),
+  };
+}
+
+export interface ContainerFailureDiagnosis {
+  sshReachable: boolean;
+  containerStatus?: string;
+  missing?: boolean;
+}
+
+/**
+ * Checks whether a failed container probe was caused by SSH itself or by a
+ * stopped/missing container on an otherwise reachable host.
+ */
+export async function diagnoseContainerFailure(
+  profile: RemoteProfile,
+  controlDir?: string,
+  signal?: AbortSignal,
+): Promise<ContainerFailureDiagnosis> {
+  if (profile.container === undefined) return { sshReachable: false };
+  const dir = controlDir ?? defaultControlDirPath();
+  const result = await runSshCommand(
+    profile,
+    dir,
+    `docker inspect -f '{{.State.Status}}' ${shQuote(profile.container)}`,
+    {
+      timeoutMs: 5_000,
+      maxBytes: 4096,
+      signal,
+    },
+  );
+  if (result.timedOut || result.cancelled || result.code === 255 || result.code === null) {
+    return { sshReachable: false };
+  }
+  if (result.code === 0) {
+    const status = result.stdout.trim() || 'unknown';
+    return { sshReachable: true, containerStatus: status };
+  }
+  const stderr = result.stderr.toLowerCase();
+  const missing =
+    stderr.includes('no such object') ||
+    stderr.includes('no such container') ||
+    stderr.includes('not found');
+  return {
+    sshReachable: true,
+    missing,
+    containerStatus: missing ? 'missing' : 'unavailable',
+  };
 }
 
 /** Probe plus versions and installed ROS distributions. */

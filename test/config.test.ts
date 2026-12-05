@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -117,4 +117,58 @@ test('environment overrides replace the default paths', () => {
     '/tmp/ctl',
   );
   assert.match(defaultConfigPath({} as NodeJS.ProcessEnv), /\.pi\/agent\/ssh-helper\.json$/);
+});
+
+test('env overrides are parsed and validated', () => {
+  const config = parseHelperConfig(
+    JSON.stringify({
+      hosts: {
+        robot: {
+          remoteWorkspace: '/w',
+          env: { ROS_DOMAIN_ID: '42', RMW_IMPLEMENTATION: 'rmw_cyclonedds_cpp' },
+        },
+      },
+    }),
+    'test.json',
+  );
+  assert.deepEqual(config.hosts.robot.env, {
+    ROS_DOMAIN_ID: '42',
+    RMW_IMPLEMENTATION: 'rmw_cyclonedds_cpp',
+  });
+  assert.throws(
+    () =>
+      parseHelperConfig(
+        JSON.stringify({ hosts: { a: { env: { ROS_DOMAIN_ID: 42 } } } }),
+        'test.json',
+      ),
+    /host a\.env\.ROS_DOMAIN_ID must be a string/,
+  );
+  assert.throws(
+    () =>
+      parseHelperConfig(JSON.stringify({ hosts: { a: { env: { '1BAD': 'x' } } } }), 'test.json'),
+    /not a valid shell variable name/,
+  );
+});
+
+test('loadSshConfig resolves Include globs in order and ignores cycles or missing files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-include-'));
+  try {
+    const subDir = join(dir, 'config.d');
+    await mkdir(subDir);
+    const mainConfig = join(dir, 'config');
+    await writeFile(
+      join(subDir, '01-robots.conf'),
+      `Host robot-01\n  HostName 10.0.0.10\nInclude ../config\n`,
+    );
+    await writeFile(
+      mainConfig,
+      `Include config.d/*.conf\nInclude missing/*.conf\nHost robot-01\n  HostName 10.0.0.99\n`,
+    );
+    const hosts = await loadSshConfig(mainConfig);
+    assert.equal(hosts.length, 2);
+    assert.equal(hosts[0].hostname, '10.0.0.10');
+    assert.equal(hosts[1].hostname, '10.0.0.99');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

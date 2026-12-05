@@ -179,3 +179,29 @@ test('an explicit allowMutating: false keeps the host read-only', () => {
   const profile = buildProfile('gpu-box', { remoteWorkspace: '/srv/ws', allowMutating: false }, []);
   assert.equal(profile.allowMutating, false);
 });
+
+test('leading dashes are refused on user as well as alias and hostname', () => {
+  assert.throws(
+    () => buildProfile('ok', { user: '-oProxyCommand=x', remoteWorkspace: '/w' }, []),
+    /invalid user/,
+  );
+});
+
+test('quoted ssh_config values have surrounding double quotes stripped', () => {
+  const hosts = parseSshConfig(
+    'Host quoted\n  HostName "10.0.0.8"\n  User "robot"\n  IdentityFile "~/.ssh/id_robot"\n',
+  );
+  const profile = buildProfile('quoted', { remoteWorkspace: '/w' }, hosts);
+  assert.equal(profile.hostname, '10.0.0.8');
+  assert.equal(profile.user, 'robot');
+  assert.equal(profile.identityFile, '~/.ssh/id_robot');
+});
+
+test('profile env rejects invalid shell names and non-string values', () => {
+  const profile = buildProfile('ok', { remoteWorkspace: '/w', env: { ROS_DOMAIN_ID: '42' } }, []);
+  assert.deepEqual(profile.env, { ROS_DOMAIN_ID: '42' });
+  assert.throws(
+    () => buildProfile('ok', { remoteWorkspace: '/w', env: { 'BAD-KEY': '1' } }, []),
+    /not a valid shell variable name/,
+  );
+});

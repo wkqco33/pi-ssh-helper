@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { activeRemote } from './session.ts';
 import {
   defaultConfigPath,
   defaultSshConfigPath,
@@ -30,11 +32,12 @@ export async function loadHostCatalog(env: NodeJS.ProcessEnv = process.env): Pro
 /**
  * Resolves an alias to a validated profile.
  *
- * Omitting the alias falls back to `defaultHost`, and refusing to guess when
- * there is no default keeps a tool from silently probing an unrelated machine.
+ * Omitting the alias falls back to the currently active remote host, then
+ * `defaultHost`. Refusing to guess when neither is set keeps a tool from
+ * silently probing an unrelated machine.
  */
 export function profileFor(catalog: HostCatalog, alias?: string): RemoteProfile {
-  const resolved = alias ?? catalog.config.defaultHost;
+  const resolved = alias ?? activeRemote()?.profile.alias ?? catalog.config.defaultHost;
   if (resolved === undefined) {
     const known = catalog.aliases.length > 0 ? catalog.aliases.join(', ') : 'none configured';
     throw new Error(
@@ -42,4 +45,29 @@ export function profileFor(catalog: HostCatalog, alias?: string): RemoteProfile 
     );
   }
   return buildProfile(resolved, catalog.config.hosts[resolved], catalog.sshHosts);
+}
+
+function normalizeDir(dir: string): string {
+  const resolved = resolve(dir);
+  return resolved === '/' ? '/' : resolved.replace(/\/+$/, '');
+}
+
+/**
+ * Finds the configured host whose `localWorkspace` best matches `cwd`
+ * (longest exact or ancestor prefix).
+ */
+export function matchHostByCwd(catalog: HostCatalog, cwd: string): string | undefined {
+  const normalizedCwd = normalizeDir(cwd);
+  let bestAlias: string | undefined;
+  let bestLength = -1;
+  for (const [alias, overrides] of Object.entries(catalog.config.hosts)) {
+    if (overrides.localWorkspace === undefined) continue;
+    const root = normalizeDir(overrides.localWorkspace);
+    const matches = root === '/' || normalizedCwd === root || normalizedCwd.startsWith(`${root}/`);
+    if (matches && root.length > bestLength) {
+      bestAlias = alias;
+      bestLength = root.length;
+    }
+  }
+  return bestAlias;
 }

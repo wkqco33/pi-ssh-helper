@@ -6,6 +6,31 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+### Added
+
+- 호스트 프로필에 정적 환경 변수 맵 `env`를 지원하고, `~/.ssh/config`의 `Include` 지시어(글롭 및 순환 방지 포함)를 해석합니다.
+- `/ssh-remote on`에서 호스트를 생략하면 현재 작업 디렉터리(`localWorkspace`)와 일치하는 호스트 또는 `defaultHost`로 자동 선택합니다.
+- `/ssh-remote reconnect` 명령과 `/ssh-remote off`·세션 종료 시 `ControlMaster` 소켓 정리(`ssh -O exit`)를 추가했습니다.
+- `/ssh-remote hosts`에 활성(`*`), `[default]`, `[cwd]`, `container:<name>`, `(ro)` 표시와 실제 대상 경로를 출력합니다.
+- `ssh_host_status`와 `/ssh-remote on`에서 원격 대상 디렉터리 존재 여부(`workdirExists`)를 확인하고, 컨테이너 프로필 실패 시 SSH 미도달과 컨테이너 중지/미존재(`SSH_CONTAINER_NOT_RUNNING`)를 구분해 진단합니다.
+- `ssh_host_status`의 `checkGit` 옵션과 `/ssh-remote status --git`으로 로컬↔원격 Git 커밋·브랜치·dirty 드리프트를 점검할 수 있습니다.
+- 로컬과 원격의 ROS/DDS 환경 변수 및 topic/node 그래프를 비교하는 읽기 전용 도구 `ssh_ros_diff`를 추가했습니다.
+
+### Changed
+
+- `host` 인자를 생략한 도구 호출 시 `defaultHost`보다 현재 활성화된 원격 호스트를 우선 사용합니다.
+- 원격 capability probe에 `git`, `uv`, `cargo`, `rustc`를 추가하고, Python/Rust 전용 호스트에서는 불필요한 `ros2` 누락 경고를 띄우지 않습니다.
+
+### Fixed
+
+- 컨테이너 프로필에서 호스트 대상으로 `ssh_exec`를 실행할 때 컨테이너용 `prelude`/`env`가 호스트에서 실행되어 실패하던 문제를 수정했습니다.
+- `remoteProbeCommand`와 `runRemoteShell`에서 본문을 `{ ... }`로 그룹화해 `prelude` 실패 시 `;`/`||` 뒤 명령이나 나머지 probe가 계속 실행되던 문제를 수정했습니다.
+- `assertAlias`, `assertHostname`, `assertUser`에서 `-`로 시작하는 값을 거부하고, `parseSshConfig`에서 큰따옴표(`"..."`)로 감싼 설정 값을 정리합니다.
+- Esc로 도구 호출을 취소했을 때 `REMOTE_COMMAND_FAILED` 대신 `SSH_CANCELLED` 오류 코드와 취소 메시지를 반환합니다.
+- `/ssh-remote on`·`status` 알림 및 상태바에 컨테이너 프로필의 실제 매핑 경로(`containerWorkdir`)와 컨테이너·읽기전용 상태를 정확히 표시합니다.
+
 ## [0.4.0] - 2026-11-23
 
 ### Changed

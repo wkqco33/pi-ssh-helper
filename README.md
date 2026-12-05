@@ -60,21 +60,23 @@ pi install ./pi-ssh-helper          # 이 저장소를 클론한 디렉터리에
 | `remoteWorkspace` | 같은 프로젝트의 원격 경로. **필수** — 추측하지 않습니다 |
 | `localWorkspace` | `remoteWorkspace`에 대응하는 로컬 경로. 생략하면 `/ssh-remote on` 시점의 pi cwd |
 | `prelude` | 매 명령 전에 실행할 셸 라인. ROS `setup.bash`가 여기 들어갑니다 |
+| `env` | 매 명령·probe 전에 export할 정적 환경 변수 맵 (`ROS_DOMAIN_ID` 등). 호출별 overlay가 덮어씁니다 |
 | `allowMutating` | `mutating`/`irreversible` 명령 허용 여부. 기본 `true` — 해당 호스트만 읽기 전용으로 두려면 `false` |
 | `connectTimeoutSeconds` | ssh 연결 타임아웃. 기본 10 |
 
 설정 파일의 **오타는 거부**됩니다. `remoteWorksapce`처럼 무시되면 나중에 "엉뚱한 디렉터리에서 빌드했다"로 나타나기 때문입니다. `PI_SSH_HELPER_CONFIG`로 경로를 바꿀 수 있습니다.
 
-`Match`/`Include`/`ProxyCommand`/`!` 부정 패턴은 해석하지 않습니다. 그런 설정에 의존하는 호스트는 helper 설정에 직접 적어야 합니다.
+`~/.ssh/config`의 `Include` 지시어(글롭 포함)는 재귀적으로 해석하지만, `Match`/`ProxyCommand`/`!` 부정 패턴은 해석하지 않습니다. 그런 설정에 의존하는 호스트는 helper 설정에 직접 적어야 합니다.
 
 ## 사용
 
 ```
-/ssh-remote on robot-01        # 활성화 (도달성 probe 성공 후에만)
-/ssh-remote status             # 현재 대상
-/ssh-remote hosts              # 설정된 alias 목록
-/ssh-remote off                # 로컬로 복귀
-/helper-doctor                 # 설치 버전, 실행 대상, 도구체인 확인
+/ssh-remote on [host] [localWorkspace]  # 활성화 (host 생략 시 cwd 매칭 또는 defaultHost)
+/ssh-remote status [--git]              # 현재 대상 (--git: 로컬↔원격 Git 드리프트 비교)
+/ssh-remote reconnect                   # ControlMaster 재연결
+/ssh-remote hosts                       # 설정된 alias 목록 (활성/기본/cwd/컨테이너/ro 표시)
+/ssh-remote off                         # 로컬로 복귀 및 ControlMaster 정리
+/helper-doctor                          # 설치 버전, 실행 대상, 도구체인 확인
 ```
 
 활성화는 **사용자 명령으로만** 됩니다. 모델이 스스로 모든 헬퍼 도구를 다른 장비로 돌리면 잘못 조준한 것을 알아챌 방법이 없기 때문입니다.
@@ -85,8 +87,9 @@ Python·ROS·Rust 저장소를 형제 디렉터리에 체크아웃하고 각 저
 
 | 도구 | 위험도 | 설명 |
 |---|---|---|
-| `ssh_host_status` | read-only | 도달성, 지연, 원격 userland(bash/ros2/python3/rsync/timeout/sftp/docker) 유무 |
+| `ssh_host_status` | read-only | 도달성, 지연, 원격 userland(`bash`/`git`/`python3`/`uv`/`cargo`/`rustc`/`ros2`/`docker` 등), 워크스페이스 존재 여부, 컨테이너 상태 진단, 선택적 Git 드리프트(`checkGit`) |
 | `ssh_detect_capabilities` | read-only | 커널, bash/python 버전, `/opt/ros` 배포판 |
+| `ssh_ros_diff` | read-only | 로컬↔원격 ROS/DDS 환경 변수(`ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` 등) 및 선택적 topic/node 그래프 비교 |
 | `ssh_exec` | 명령에 따라 다름 | 원격 셸 명령 1회 실행, 출력 상한 적용 |
 
 ## 안전 규칙
@@ -149,16 +152,16 @@ Python·ROS·Rust 저장소를 형제 디렉터리에 체크아웃하고 각 저
 ## 제한 (알려진 것)
 
 - 비밀번호/passphrase 대화형 인증 미지원 (키 인증 + ssh-agent 전제)
-- 원격 `Match`/`Include`/`ProxyCommand` 미지원
+- 원격 `Match`/`ProxyCommand` 미지원
 - 컨테이너 실행은 `docker exec` 단일 컨테이너 대상입니다(compose 서비스·여러 컨테이너 동시 지정 미지원)
-- DDS 도달성 트리아지(로컬↔원격 graph 비교)와 로그/rosbag 회수는 다음 단계입니다
+- 로그/rosbag 회수는 다음 단계입니다
 - Windows 원격 미지원 (POSIX 경로·셸 전제)
 
 ## 개발
 
 ```bash
 npm ci
-npm test              # 42 tests
+npm test              # 82 tests
 npm run typecheck
 npm run check         # test + typecheck + format:check + pack-check
 ```

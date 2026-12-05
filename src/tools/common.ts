@@ -40,7 +40,13 @@ export function clip(value: string, limit = 16 * 1024): { text: string; truncate
 }
 
 /** One-line stderr summary for a failed ssh invocation. */
-export function sshFailureMessage(stderr: string, code: number | null, timedOut: boolean): string {
+export function sshFailureMessage(
+  stderr: string,
+  code: number | null,
+  timedOut: boolean,
+  cancelled = false,
+): string {
+  if (cancelled) return 'ssh command was cancelled';
   if (timedOut) return 'ssh did not complete before the timeout';
   const line = stderr
     .split(/\r?\n/)

@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { HostOverrides, SshConfigHost } from './profile.ts';
 import { assertAlias, parseSshConfig } from './profile.ts';
 
@@ -36,6 +36,7 @@ const OVERRIDE_KEYS = new Set([
   'remoteWorkspace',
   'localWorkspace',
   'prelude',
+  'env',
   'allowMutating',
   'connectTimeoutSeconds',
   'container',
@@ -165,6 +166,22 @@ function validateOverrides(
   if (allowMutating !== undefined && typeof allowMutating !== 'boolean') {
     fail('allowMutating', 'a boolean');
   }
+  const env = entry.env;
+  if (env !== undefined) {
+    if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+      fail('env', 'an object mapping variable names to strings');
+    }
+    for (const [name, value] of Object.entries(env as Record<string, unknown>)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        throw new Error(
+          `${source}: host ${alias}.env key ${JSON.stringify(name)} is not a valid shell variable name`,
+        );
+      }
+      if (typeof value !== 'string') {
+        fail(`env.${name}`, 'a string');
+      }
+    }
+  }
   return entry as HostOverrides;
 }
 
@@ -180,14 +197,100 @@ export async function loadHelperConfig(path: string): Promise<HelperConfig> {
   return parseHelperConfig(text, path);
 }
 
-/** Reads `~/.ssh/config`; a missing file simply means no aliases. */
-export async function loadSshConfig(path: string): Promise<SshConfigHost[]> {
+const MAX_INCLUDE_DEPTH = 8;
+
+function expandTilde(filePath: string): string {
+  if (filePath === '~') return homedir();
+  if (filePath.startsWith('~/')) return join(homedir(), filePath.slice(2));
+  return filePath;
+}
+
+function wildcardToRegex(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escaped.replace(/\\\*/g, '.*').replace(/\\\?/g, '.')}$`);
+}
+
+async function resolveIncludePattern(pattern: string, baseDir: string): Promise<string[]> {
+  const unquoted =
+    pattern.length >= 2 && pattern.startsWith('"') && pattern.endsWith('"')
+      ? pattern.slice(1, -1)
+      : pattern;
+  const expanded = expandTilde(unquoted);
+  const fullPath = expanded.startsWith('/') ? expanded : resolve(baseDir, expanded);
+  if (!fullPath.includes('*') && !fullPath.includes('?')) {
+    return [fullPath];
+  }
+  const dir = dirname(fullPath);
+  const filePattern = basename(fullPath);
   try {
-    return parseSshConfig(await readFile(path, 'utf8'));
+    const entries = await readdir(dir);
+    const regex = wildcardToRegex(filePattern);
+    return entries
+      .filter((entry) => regex.test(entry))
+      .sort()
+      .map((entry) => join(dir, entry));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw new Error(`${path}: ${(error as Error).message}`);
+    throw error;
   }
+}
+
+async function loadSshConfigFile(
+  filePath: string,
+  visited: Set<string>,
+  depth: number,
+  topLevel: boolean,
+): Promise<SshConfigHost[]> {
+  if (depth > MAX_INCLUDE_DEPTH) return [];
+  const resolved = resolve(filePath);
+  if (visited.has(resolved)) return [];
+  visited.add(resolved);
+
+  let text: string;
+  try {
+    text = await readFile(resolved, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (topLevel) return [];
+      return [];
+    }
+    throw new Error(`${filePath}: ${(error as Error).message}`);
+  }
+
+  const baseDir = dirname(resolved);
+  const hosts: SshConfigHost[] = [];
+  const chunk: string[] = [];
+
+  const flushChunk = (): void => {
+    if (chunk.length === 0) return;
+    hosts.push(...parseSshConfig(chunk.join('\n')));
+    chunk.length = 0;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const hash = rawLine.indexOf('#');
+    const stripped = (hash === -1 ? rawLine : rawLine.slice(0, hash)).trim();
+    const includeMatch = /^include(?:\s*=\s*|\s+)(.+)$/i.exec(stripped);
+    if (includeMatch) {
+      flushChunk();
+      const patterns = includeMatch[1].trim().split(/\s+/).filter(Boolean);
+      for (const pattern of patterns) {
+        const files = await resolveIncludePattern(pattern, baseDir);
+        for (const file of files) {
+          hosts.push(...(await loadSshConfigFile(file, visited, depth + 1, false)));
+        }
+      }
+    } else {
+      chunk.push(rawLine);
+    }
+  }
+  flushChunk();
+  return hosts;
+}
+
+/** Reads `~/.ssh/config` (resolving `Include` directives); a missing file simply means no aliases. */
+export async function loadSshConfig(path: string): Promise<SshConfigHost[]> {
+  return loadSshConfigFile(path, new Set(), 0, true);
 }
 
 /** Host aliases known to either source, sorted for a stable listing. */

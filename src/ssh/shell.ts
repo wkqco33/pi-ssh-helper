@@ -23,26 +23,42 @@ export interface RemoteShellInput {
   container?: ContainerContext;
 }
 
+export function buildRemoteShellCommand(profile: RemoteProfile, input: RemoteShellInput): string {
+  if (input.cwd !== undefined && input.cwd !== '' && !input.cwd.startsWith('/')) {
+    throw new Error(`remote cwd must be an absolute path: ${input.cwd}`);
+  }
+
+  // When a profile targets a container, its `prelude` and `env` belong inside
+  // that container (e.g. `source /opt/ros/jazzy/setup.bash`). Running them on
+  // the host during a host-side `ssh_exec` (like `docker ps`) would fail.
+  const applyProfileSetup = input.container !== undefined || profile.container === undefined;
+  const envExports = applyProfileSetup
+    ? Object.entries(profile.env).map(([name, value]) => `export ${name}=${shQuote(value)}`)
+    : [];
+  const prelude = applyProfileSetup
+    ? profile.prelude.map((line) => line.trim()).filter((line) => line !== '')
+    : [];
+  const setup = [...envExports, ...prelude];
+
+  if (input.container !== undefined) {
+    const body =
+      setup.length === 0 ? input.command : [...setup, `{\n${input.command}\n}`].join(' && ');
+    return wrapContainer(body, input.cwd ?? input.container.workdir, input.container);
+  }
+
+  const steps = input.cwd === undefined || input.cwd === '' ? [] : [`cd ${shQuote(input.cwd)}`];
+  steps.push(...setup);
+  const body =
+    steps.length === 0 ? input.command : [...steps, `{\n${input.command}\n}`].join(' && ');
+  return `bash -lc ${shQuote(body)}`;
+}
+
 export async function runRemoteShell(
   profile: RemoteProfile,
   controlDir: string,
   input: RemoteShellInput,
 ): Promise<RunResult> {
-  if (input.cwd !== undefined && input.cwd !== '' && !input.cwd.startsWith('/')) {
-    throw new Error(`remote cwd must be an absolute path: ${input.cwd}`);
-  }
-
-  const prelude = profile.prelude.map((line) => line.trim()).filter((line) => line !== '');
-  let remoteCommand: string;
-  if (input.container !== undefined) {
-    // The prelude belongs to the container too: on a robot the host has no ROS.
-    const body = [...prelude, input.command].join(' && ');
-    remoteCommand = wrapContainer(body, input.cwd ?? input.container.workdir, input.container);
-  } else {
-    const steps = input.cwd === undefined || input.cwd === '' ? [] : [`cd ${shQuote(input.cwd)}`];
-    steps.push(...prelude, input.command);
-    remoteCommand = `bash -lc ${shQuote(steps.join(' && '))}`;
-  }
+  const remoteCommand = buildRemoteShellCommand(profile, input);
 
   return runSshCommand(profile, controlDir, remoteCommand, {
     timeoutMs: input.timeoutMs ?? 120_000,

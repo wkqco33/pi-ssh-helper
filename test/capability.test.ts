@@ -7,6 +7,7 @@ import {
   describeGaps,
   parseCapabilities,
   parseInspection,
+  parseWorkdirExists,
   CAPABILITY_KEYS,
 } from '../src/ssh/capability.ts';
 
@@ -65,4 +66,24 @@ test('the inspection script stays POSIX and completes on this host', () => {
   const report = parseInspection(output);
   assert.equal(report.capabilities.os, 'Linux');
   assert.match(report.bashVersion, /bash/i);
+});
+
+test('python or rust hosts do not get false ros2 warnings unless ros is expected', () => {
+  const pyHost = parseCapabilities('bash=/bin/bash\npython3=/usr/bin/python3\nuv=/usr/bin/uv\n');
+  assert.deepEqual(describeGaps(pyHost), []);
+  assert.equal(describeGaps(pyHost, { expectRos: true }).length, 1);
+
+  const rustHost = parseCapabilities('bash=/bin/bash\ncargo=/home/me/.cargo/bin/cargo\n');
+  assert.deepEqual(describeGaps(rustHost), []);
+});
+
+test('buildProbeScript checks workdir existence when requested', () => {
+  const output = execFileSync('sh', ['-c', buildProbeScript('/tmp')], { encoding: 'utf8' });
+  assert.equal(parseWorkdirExists(output), true);
+  const missing = execFileSync(
+    'sh',
+    ['-c', buildProbeScript('/nonexistent-pi-ssh-helper-dir-12345')],
+    { encoding: 'utf8' },
+  );
+  assert.equal(parseWorkdirExists(missing), false);
 });

@@ -10,7 +10,9 @@ import { buildProfile } from '../src/ssh/profile.ts';
 import {
   buildMasterArgs,
   buildSshArgs,
+  closeControlMaster,
   createSshTransport,
+  diagnoseContainerFailure,
   ensureControlMaster,
   probeHost,
   remoteProbeCommand,
@@ -84,7 +86,7 @@ test('a prelude line with quotes and spaces stays inside one shell argument', ()
   );
   assert.equal(
     remoteProbeCommand(profile, 'printf hi'),
-    `bash -lc 'source "/opt/my ros/setup.bash" && printf hi'`,
+    `bash -lc 'source "/opt/my ros/setup.bash" && { printf hi; }'`,
   );
 
   // An apostrophe in a prelude must be escaped for the outer shell layer
@@ -442,6 +444,55 @@ test('master preparation refreshes expired connections and retries after a trans
     await rm(closed);
     assert.equal((await probeHost(PROFILE, { controlDir })).capabilities.os, 'Linux');
     assert.equal((await warmups()).length, 3);
+  } finally {
+    process.env.PATH = originalPath;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failing prelude aborts the entire probe script instead of exiting 0', () => {
+  const profile = buildProfile('broken', { remoteWorkspace: '/w', prelude: ['false'] }, []);
+  const command = remoteProbeCommand(profile, 'printf "os=Linux\\n"; printf "bash=/bin/bash\\n"');
+  assert.throws(() => execFileSync('sh', ['-c', command], { encoding: 'utf8' }));
+});
+
+test('profile.env is exported before prelude in transport commands and probes', () => {
+  const profile = buildProfile(
+    'env-host',
+    { remoteWorkspace: '/w', env: { ROS_DOMAIN_ID: '42' } },
+    [],
+  );
+  const command = remoteProbeCommand(profile, 'printf "%s" "$ROS_DOMAIN_ID"');
+  assert.equal(execFileSync('sh', ['-c', command], { encoding: 'utf8' }), '42');
+});
+
+test('closeControlMaster invokes ssh -O exit and diagnoseContainerFailure inspects container status', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-ctl-'));
+  const originalPath = process.env.PATH;
+  try {
+    const fake = join(dir, 'ssh');
+    await writeFile(
+      fake,
+      [
+        '#!/bin/sh',
+        'case " $* " in',
+        '  *" -N -f "*) exit 0;;',
+        '  *" -O exit "*) touch "${0%/*}/closed-ok"; exit 0;;',
+        '  *" docker inspect "*) printf "exited\\n"; exit 0;;',
+        'esac',
+        'exit 1',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${dir}:${originalPath ?? ''}`;
+
+    const closed = await closeControlMaster(PROFILE, join(dir, 'ctl'));
+    assert.equal(closed, true);
+    assert.equal(existsSync(join(dir, 'closed-ok')), true);
+
+    const diag = await diagnoseContainerFailure(CONTAINER_PROFILE, join(dir, 'ctl'));
+    assert.equal(diag.sshReachable, true);
+    assert.equal(diag.containerStatus, 'exited');
   } finally {
     process.env.PATH = originalPath;
     await rm(dir, { recursive: true, force: true });

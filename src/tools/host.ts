@@ -2,7 +2,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { describeGaps } from '../ssh/capability.ts';
 import { profileFor, loadHostCatalog } from '../hosts.ts';
-import { inspectHost, probeHost } from '../ssh/transport.ts';
+import { checkGitDrift, type GitDriftReport } from '../ssh/git.ts';
+import { diagnoseContainerFailure, inspectHost, probeHost } from '../ssh/transport.ts';
 import type { RemoteProfile } from '../ssh/profile.ts';
 import { defaultControlDirPath } from '../ssh/config.ts';
 import { HOST_PARAM, clip, failed, result, sshFailureMessage, text } from './common.ts';
@@ -13,8 +14,9 @@ function unreachable(
   profile: RemoteProfile,
   reason: string,
   detail: unknown,
+  code = 'SSH_UNREACHABLE',
 ) {
-  return failed(ctxCwd, started, reason, 'SSH_UNREACHABLE', {
+  return failed(ctxCwd, started, reason, code, {
     data: detail,
     evidence: [{ kind: 'ssh-host', message: `${profile.alias} (${profile.hostname})` }],
     suggestions: [
@@ -39,7 +41,15 @@ export function registerHostTools(pi: ExtensionAPI): void {
     description:
       'Check whether a remote host is reachable over SSH and report what its userland provides (bash, ros2, python3, rsync, ...). Read-only.',
     promptSnippet: 'Check SSH reachability and remote tool availability',
-    parameters: Type.Object({ host: HOST_PARAM }),
+    parameters: Type.Object({
+      host: HOST_PARAM,
+      checkGit: Type.Optional(
+        Type.Boolean({
+          description:
+            'Also compare local and remote Git HEAD/branch/dirty status to detect sync drift.',
+        }),
+      ),
+    }),
     annotations: { readOnlyHint: true, openWorldHint: true },
     async execute(_id, params, signal, _update, ctx) {
       const started = Date.now();
@@ -50,12 +60,17 @@ export function registerHostTools(pi: ExtensionAPI): void {
         return failed(ctx.cwd, started, (error as Error).message, 'SSH_CONFIG_INVALID');
       }
 
-      const { result: run, capabilities } = await probeHost(profile, {
+      const {
+        result: run,
+        capabilities,
+        workdirExists,
+      } = await probeHost(profile, {
         controlDir: defaultControlDirPath(),
         signal,
       });
-      const gaps = describeGaps(capabilities);
-      const data = {
+      const expectRos = profile.prelude.some((line) => /\bros\b|\/opt\/ros/i.test(line));
+      const gaps = describeGaps(capabilities, { expectRos });
+      const data: Record<string, unknown> = {
         alias: profile.alias,
         hostname: profile.hostname,
         user: profile.user,
@@ -66,18 +81,69 @@ export function registerHostTools(pi: ExtensionAPI): void {
         containerWorkdir: profile.containerWorkdir ?? null,
         allowMutating: profile.allowMutating,
         reachable: run.code === 0,
+        workdirExists: workdirExists ?? null,
         probeMs: run.durationMs,
         capabilities,
       };
 
       if (run.code !== 0) {
+        if (!run.timedOut && !run.cancelled && profile.container !== undefined) {
+          const diag = await diagnoseContainerFailure(profile, defaultControlDirPath(), signal);
+          if (diag.sshReachable) {
+            return failed(
+              ctx.cwd,
+              started,
+              `container "${profile.container}" on ${profile.alias} is ${diag.containerStatus ?? 'not running'}`,
+              'SSH_CONTAINER_NOT_RUNNING',
+              {
+                data: { ...data, containerStatus: diag.containerStatus ?? null },
+                suggestions: [
+                  {
+                    message: diag.missing
+                      ? `Container "${profile.container}" was not found on ${profile.alias}; verify the container name or create/start it.`
+                      : `Start the container on ${profile.alias} with \`docker start ${profile.container}\`.`,
+                    confidence: 'high',
+                  },
+                ],
+              },
+            );
+          }
+        }
         return unreachable(
           ctx.cwd,
           started,
           profile,
-          `cannot reach ${profile.alias}: ${sshFailureMessage(run.stderr, run.code, run.timedOut)}`,
+          `cannot reach ${profile.alias}: ${sshFailureMessage(run.stderr, run.code, run.timedOut, run.cancelled)}`,
           data,
+          run.cancelled ? 'SSH_CANCELLED' : 'SSH_UNREACHABLE',
         );
+      }
+
+      let gitDrift: GitDriftReport | undefined;
+      if (params.checkGit === true) {
+        const localRoot = profile.localWorkspace ?? ctx.cwd;
+        gitDrift = await checkGitDrift(profile, localRoot, defaultControlDirPath(), signal);
+        data.gitDrift = gitDrift;
+      }
+
+      const warnings = gaps.map((gap) => ({
+        code: 'CAPABILITY_GAP',
+        message: gap,
+        severity: 'warning' as const,
+      }));
+      if (workdirExists === false) {
+        warnings.push({
+          code: 'WORKSPACE_MISSING',
+          message: `remote target directory ${profile.containerWorkdir ?? profile.remoteWorkspace} does not exist`,
+          severity: 'warning' as const,
+        });
+      }
+      if (gitDrift && !gitDrift.inSync) {
+        warnings.push({
+          code: 'GIT_DRIFT',
+          message: `local and remote git state differ: ${gitDrift.reasons.join('; ')}`,
+          severity: 'warning' as const,
+        });
       }
 
       return text(
@@ -91,11 +157,7 @@ export function registerHostTools(pi: ExtensionAPI): void {
               message: `${profile.alias} → ${profile.hostname}:${profile.port ?? 22}`,
             },
           ],
-          warnings: gaps.map((gap) => ({
-            code: 'CAPABILITY_GAP',
-            message: gap,
-            severity: 'warning' as const,
-          })),
+          warnings,
           errors: [],
           suggestions:
             gaps.length > 0
@@ -119,7 +181,15 @@ export function registerHostTools(pi: ExtensionAPI): void {
     description:
       'Report kernel, bash and python versions, and installed ROS distributions on a remote host. Read-only.',
     promptSnippet: 'Inspect a remote host toolchain before running remote builds',
-    parameters: Type.Object({ host: HOST_PARAM }),
+    parameters: Type.Object({
+      host: HOST_PARAM,
+      checkGit: Type.Optional(
+        Type.Boolean({
+          description:
+            'Also compare local and remote Git HEAD/branch/dirty status to detect sync drift.',
+        }),
+      ),
+    }),
     annotations: { readOnlyHint: true, openWorldHint: true },
     async execute(_id, params, signal, _update, ctx) {
       const started = Date.now();
@@ -135,16 +205,44 @@ export function registerHostTools(pi: ExtensionAPI): void {
         signal,
       });
       if (run.code !== 0) {
+        if (!run.timedOut && !run.cancelled && profile.container !== undefined) {
+          const diag = await diagnoseContainerFailure(profile, defaultControlDirPath(), signal);
+          if (diag.sshReachable) {
+            return failed(
+              ctx.cwd,
+              started,
+              `container "${profile.container}" on ${profile.alias} is ${diag.containerStatus ?? 'not running'}`,
+              'SSH_CONTAINER_NOT_RUNNING',
+              {
+                data: {
+                  alias: profile.alias,
+                  container: profile.container,
+                  containerStatus: diag.containerStatus ?? null,
+                },
+                suggestions: [
+                  {
+                    message: diag.missing
+                      ? `Container "${profile.container}" was not found on ${profile.alias}; verify the container name or create/start it.`
+                      : `Start the container on ${profile.alias} with \`docker start ${profile.container}\`.`,
+                    confidence: 'high',
+                  },
+                ],
+              },
+            );
+          }
+        }
         return unreachable(
           ctx.cwd,
           started,
           profile,
-          `cannot inspect ${profile.alias}: ${sshFailureMessage(run.stderr, run.code, run.timedOut)}`,
+          `cannot inspect ${profile.alias}: ${sshFailureMessage(run.stderr, run.code, run.timedOut, run.cancelled)}`,
           report,
+          run.cancelled ? 'SSH_CANCELLED' : 'SSH_UNREACHABLE',
         );
       }
 
-      const gaps = describeGaps(report.capabilities);
+      const expectRos = profile.prelude.some((line) => /\bros\b|\/opt\/ros/i.test(line));
+      const gaps = describeGaps(report.capabilities, { expectRos });
       return text(
         result(ctx.cwd, started, {
           ok: true,

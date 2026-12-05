@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import extension from '../extensions/index.ts';
+import { activateRemote, deactivateRemote } from '../src/session.ts';
+import { buildProfile } from '../src/ssh/profile.ts';
 
 type RegisteredTool = Parameters<ExtensionAPI['registerTool']>[0];
 type RegisteredCommand = Parameters<ExtensionAPI['registerCommand']>[1];
@@ -49,12 +51,13 @@ async function callTool(
   return output as unknown as { content: { text: string }[]; details: Record<string, unknown> };
 }
 
-test('the extension registers its three tools, its command, and the shutdown hook', () => {
+test('the extension registers its four tools, its command, and the shutdown hook', () => {
   const { tools, commands, events } = loadExtension();
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
     'ssh_detect_capabilities',
     'ssh_exec',
     'ssh_host_status',
+    'ssh_ros_diff',
   ]);
   assert.deepEqual(
     commands.map((command) => command.name),
@@ -66,7 +69,7 @@ test('the extension registers its three tools, its command, and the shutdown hoo
       .filter((tool) => tool.annotations?.readOnlyHint === true)
       .map((tool) => tool.name)
       .sort(),
-    ['ssh_detect_capabilities', 'ssh_host_status'],
+    ['ssh_detect_capabilities', 'ssh_host_status', 'ssh_ros_diff'],
   );
 });
 
@@ -169,4 +172,99 @@ test('a timeout beyond the cap is refused before ssh is spawned', async () => {
     else process.env.PI_SSH_HELPER_CONFIG = originalConfig;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('omitting host uses the active remote host before falling back to defaultHost', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-active-fallback-'));
+  const originalConfig = process.env.PI_SSH_HELPER_CONFIG;
+  const originalPath = process.env.PATH;
+  t.after(() => {
+    deactivateRemote();
+    process.env.PATH = originalPath;
+    if (originalConfig === undefined) delete process.env.PI_SSH_HELPER_CONFIG;
+    else process.env.PI_SSH_HELPER_CONFIG = originalConfig;
+  });
+
+  const configPath = join(dir, 'ssh-helper.json');
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      defaultHost: 'robot-01',
+      hosts: {
+        'robot-01': { hostname: '127.0.0.1', remoteWorkspace: '/w1' },
+        'robot-02': { hostname: '127.0.0.2', remoteWorkspace: '/w2', allowMutating: false },
+      },
+    }),
+  );
+  process.env.PI_SSH_HELPER_CONFIG = configPath;
+  process.env.PATH = dir;
+
+  activateRemote(
+    buildProfile(
+      'robot-02',
+      { hostname: '127.0.0.2', remoteWorkspace: '/w2', allowMutating: false },
+      [],
+    ),
+    dir,
+  );
+  const { tools } = loadExtension();
+  const exec = tools.find((tool) => tool.name === 'ssh_exec');
+  assert.ok(exec);
+
+  const output = await callTool(exec, { command: 'rm -rf build', allowMutating: true }, dir);
+  const details = output.details as { errors: { code: string; message: string }[] };
+  assert.equal(details.errors[0].code, 'SSH_MUTATION_NOT_ALLOWED');
+  assert.match(details.errors[0].message, /robot-02/);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('cancelled ssh_exec reports SSH_CANCELLED instead of REMOTE_COMMAND_FAILED', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-cancel-'));
+  const originalConfig = process.env.PI_SSH_HELPER_CONFIG;
+  const originalControl = process.env.PI_SSH_HELPER_CONTROL_DIR;
+  const originalPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    if (originalConfig === undefined) delete process.env.PI_SSH_HELPER_CONFIG;
+    else process.env.PI_SSH_HELPER_CONFIG = originalConfig;
+    if (originalControl === undefined) delete process.env.PI_SSH_HELPER_CONTROL_DIR;
+    else process.env.PI_SSH_HELPER_CONTROL_DIR = originalControl;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const configPath = join(dir, 'ssh-helper.json');
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      hosts: { robot: { hostname: '127.0.0.1', remoteWorkspace: '/w' } },
+    }),
+  );
+  await writeFile(
+    join(dir, 'ssh'),
+    '#!/bin/sh\ncase " $* " in *" -N -f "*) exit 0;; esac\ntrap \'\' TERM\nsleep 30\n',
+    { mode: 0o755 },
+  );
+  process.env.PI_SSH_HELPER_CONFIG = configPath;
+  process.env.PI_SSH_HELPER_CONTROL_DIR = join(dir, 'ctl');
+  process.env.PATH = `${dir}:${originalPath ?? ''}`;
+
+  const { tools } = loadExtension();
+  const exec = tools.find((tool) => tool.name === 'ssh_exec');
+  assert.ok(exec);
+
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 150);
+  const output = await exec.execute(
+    'test-cancel',
+    { host: 'robot', command: 'echo hi' } as never,
+    controller.signal,
+    undefined,
+    toolContext(dir),
+  );
+  const details = (
+    output as unknown as { details: { ok: boolean; errors: { code: string; message: string }[] } }
+  ).details;
+  assert.equal(details.ok, false);
+  assert.equal(details.errors[0].code, 'SSH_CANCELLED');
+  assert.match(details.errors[0].message, /cancelled/);
 });

@@ -33,8 +33,10 @@ export interface HostOverrides {
   localWorkspace?: string;
   /** Shell lines to source before every command, e.g. a ROS setup file. */
   prelude?: string[];
-  /** Allows `mutating`/`irreversible` commands. Defaults to false. */
+  /** Allows `mutating`/`irreversible` commands. Defaults to true. */
   allowMutating?: boolean;
+  /** Static environment variables exported before every command (and probe). */
+  env?: Record<string, string>;
   connectTimeoutSeconds?: number;
   /**
    * Docker container the project actually runs in, e.g. a robot gateway
@@ -60,6 +62,7 @@ export interface RemoteProfile {
   remoteWorkspace: string;
   localWorkspace?: string;
   prelude: string[];
+  env: Record<string, string>;
   allowMutating: boolean;
   connectTimeoutSeconds: number;
   container?: string;
@@ -99,22 +102,22 @@ export function parseSshConfig(text: string): SshConfigHost[] {
 
     switch (keyword) {
       case 'hostname':
-        current.hostname ??= value;
+        current.hostname ??= unquoteSshValue(value);
         break;
       case 'user':
-        current.user ??= value;
+        current.user ??= unquoteSshValue(value);
         break;
       case 'port': {
         if (current.port !== undefined) break;
-        const port = Number.parseInt(value, 10);
+        const port = Number.parseInt(unquoteSshValue(value), 10);
         if (Number.isInteger(port)) current.port = port;
         break;
       }
       case 'identityfile':
-        current.identityFile ??= value;
+        current.identityFile ??= unquoteSshValue(value);
         break;
       case 'proxyjump':
-        current.proxyJump ??= value;
+        current.proxyJump ??= unquoteSshValue(value);
         break;
       default:
         break;
@@ -188,6 +191,28 @@ export function buildProfile(
     throw new Error(`host ${alias}: prelude must be a list of non-empty shell lines`);
   }
 
+  const env: Record<string, string> = {};
+  if (overrides?.env !== undefined) {
+    if (
+      typeof overrides.env !== 'object' ||
+      overrides.env === null ||
+      Array.isArray(overrides.env)
+    ) {
+      throw new Error(`host ${alias}: env must be an object mapping variable names to strings`);
+    }
+    for (const [name, value] of Object.entries(overrides.env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        throw new Error(
+          `host ${alias}: env key ${JSON.stringify(name)} is not a valid shell variable name`,
+        );
+      }
+      if (typeof value !== 'string') {
+        throw new Error(`host ${alias}: env.${name} must be a string`);
+      }
+      env[name] = value;
+    }
+  }
+
   const container = overrides?.container;
   if (container !== undefined) {
     // Docker accepts a leading alphanumeric, then word characters, dots, or
@@ -222,6 +247,7 @@ export function buildProfile(
     remoteWorkspace,
     localWorkspace: overrides?.localWorkspace,
     prelude: [...prelude],
+    env,
     allowMutating: overrides?.allowMutating ?? DEFAULT_ALLOW_MUTATING,
     connectTimeoutSeconds,
     container,
@@ -235,21 +261,30 @@ export function sshDestination(profile: RemoteProfile): string {
 }
 
 export function assertAlias(alias: string, label: string): void {
-  if (!/^[A-Za-z0-9._-]+$/.test(alias)) {
-    throw new Error(`${label} must match [A-Za-z0-9._-]+ (got ${JSON.stringify(alias)})`);
+  if (alias.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(alias)) {
+    throw new Error(
+      `${label} must match [A-Za-z0-9._-]+ and not start with '-' (got ${JSON.stringify(alias)})`,
+    );
   }
 }
 
 function assertHostname(hostname: string): void {
-  if (!/^[A-Za-z0-9._:-]+$/.test(hostname)) {
+  if (hostname.startsWith('-') || !/^[A-Za-z0-9._:-]+$/.test(hostname)) {
     throw new Error(`invalid hostname ${JSON.stringify(hostname)}`);
   }
 }
 
 function assertUser(user: string): void {
-  if (!/^[A-Za-z0-9._-]+$/.test(user)) {
+  if (user.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(user)) {
     throw new Error(`invalid user ${JSON.stringify(user)}`);
   }
+}
+
+function unquoteSshValue(value: string): string {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1);
+  }
+  return value;
 }
 
 function matchesHostPattern(pattern: string, alias: string): boolean {
