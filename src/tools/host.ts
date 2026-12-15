@@ -3,7 +3,12 @@ import { Type } from 'typebox';
 import { describeGaps } from '../ssh/capability.ts';
 import { profileFor, loadHostCatalog } from '../hosts.ts';
 import { checkGitDrift, type GitDriftReport } from '../ssh/git.ts';
-import { diagnoseContainerFailure, inspectHost, probeHost } from '../ssh/transport.ts';
+import {
+  containerUnavailable,
+  diagnoseContainerFailure,
+  inspectHost,
+  probeHost,
+} from '../ssh/transport.ts';
 import type { RemoteProfile } from '../ssh/profile.ts';
 import { defaultControlDirPath } from '../ssh/config.ts';
 import { HOST_PARAM, clip, failed, result, sshFailureMessage, text } from './common.ts';
@@ -89,7 +94,7 @@ export function registerHostTools(pi: ExtensionAPI): void {
       if (run.code !== 0) {
         if (!run.timedOut && !run.cancelled && profile.container !== undefined) {
           const diag = await diagnoseContainerFailure(profile, defaultControlDirPath(), signal);
-          if (diag.sshReachable) {
+          if (containerUnavailable(diag)) {
             return failed(
               ctx.cwd,
               started,
@@ -207,7 +212,7 @@ export function registerHostTools(pi: ExtensionAPI): void {
       if (run.code !== 0) {
         if (!run.timedOut && !run.cancelled && profile.container !== undefined) {
           const diag = await diagnoseContainerFailure(profile, defaultControlDirPath(), signal);
-          if (diag.sshReachable) {
+          if (containerUnavailable(diag)) {
             return failed(
               ctx.cwd,
               started,

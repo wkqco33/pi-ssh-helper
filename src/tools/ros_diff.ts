@@ -4,7 +4,7 @@ import { loadHostCatalog, profileFor } from '../hosts.ts';
 import { defaultControlDirPath } from '../ssh/config.ts';
 import type { RemoteProfile } from '../ssh/profile.ts';
 import { collectRosDiff } from '../ssh/ros_diff.ts';
-import { diagnoseContainerFailure } from '../ssh/transport.ts';
+import { containerUnavailable, diagnoseContainerFailure } from '../ssh/transport.ts';
 import { HOST_PARAM, failed, result, sshFailureMessage, text } from './common.ts';
 
 const MAX_TIMEOUT_SECONDS = 60;
@@ -26,7 +26,7 @@ export function registerRosDiffTool(pi: ExtensionAPI): void {
       ),
       timeoutSeconds: Type.Optional(
         Type.Number({
-          description: `Wall-clock timeout in seconds. Defaults to 15, capped at ${MAX_TIMEOUT_SECONDS}.`,
+          description: `Wall-clock timeout in seconds. Defaults to 15; values above ${MAX_TIMEOUT_SECONDS} are rejected.`,
         }),
       ),
     }),
@@ -74,7 +74,7 @@ export function registerRosDiffTool(pi: ExtensionAPI): void {
           profile.container !== undefined
         ) {
           const diag = await diagnoseContainerFailure(profile, controlDir, signal);
-          if (diag.sshReachable) {
+          if (containerUnavailable(diag)) {
             return failed(
               ctx.cwd,
               started,

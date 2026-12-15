@@ -1,6 +1,6 @@
 {
   "name": "pi-ssh-helper",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Run pi helper commands and diagnostics on a remote host over SSH, and route ROS/Python/Rust helper tools to it through the pi-helper-core transport seam",
   "type": "module",
   "keywords": [
@@ -66,6 +66,6 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "pi-helper-core": "^0.1.5"
+    "pi-helper-core": "^0.1.7"
   }
 }

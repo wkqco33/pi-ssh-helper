@@ -18,7 +18,13 @@ import {
   type CapabilityReport,
   type Capabilities,
 } from './capability.ts';
-import { buildRemoteCommand, buildRemoteScript, wrapContainer } from './command.ts';
+import {
+  buildRemoteBody,
+  buildRemoteCommand,
+  buildRemoteScript,
+  wrapContainer,
+  wrapLoginShell,
+} from './command.ts';
 import type { ContainerContext } from './command.ts';
 import { defaultControlDirPath } from './config.ts';
 import { toRemotePath } from './map.ts';
@@ -373,20 +379,15 @@ export interface InspectionOutcome extends ProbeOutcome {
  * command — the probe would be measuring a different shell than the one used.
  */
 export function remoteProbeCommand(profile: RemoteProfile, script: string): string {
-  const envExports = Object.entries(profile.env).map(
-    ([name, value]) => `export ${name}=${shQuote(value)}`,
-  );
-  const prelude = profile.prelude.map((line) => line.trim()).filter((line) => line !== '');
-  const setup = [...envExports, ...prelude];
-  // Group `script` so a failing prelude aborts the whole `;`-separated probe
-  // instead of only skipping its first statement.
-  const body = setup.length === 0 ? script : [...setup, `{ ${script}; }`].join(' && ');
+  const body = buildRemoteBody({ env: profile.env, prelude: profile.prelude, body: script });
   const container = containerOf(profile);
   if (container !== undefined) {
     // The probe has to measure the same environment the commands will run in.
     return wrapContainer(body, container.workdir, container);
   }
-  return setup.length === 0 ? script : `bash -lc ${shQuote(body)}`;
+  // With no setup the probe stays a bare script so a host without bash can
+  // still report that bash is missing; with setup it runs in bash like commands.
+  return body === script ? script : wrapLoginShell(body);
 }
 
 /** Cheap reachability + capability probe, safe to call before deciding anything. */
@@ -416,6 +417,15 @@ export interface ContainerFailureDiagnosis {
   sshReachable: boolean;
   containerStatus?: string;
   missing?: boolean;
+}
+
+/**
+ * True when SSH itself works and the container — not the connection or the
+ * remote command — is why the probe failed. A `running` container is excluded:
+ * a probe can still fail inside it (missing `bash`, broken prelude).
+ */
+export function containerUnavailable(diag: ContainerFailureDiagnosis): boolean {
+  return diag.sshReachable && diag.containerStatus !== 'running';
 }
 
 /**

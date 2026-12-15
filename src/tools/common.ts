@@ -1,6 +1,8 @@
-import { createResultFactory, type ResultInput } from 'pi-helper-core';
+import { createResultFactory, toolText, type ResultInput } from 'pi-helper-core';
 import { Type } from 'typebox';
 import { TOOL_VERSION } from '../version.ts';
+
+export { toolText as text };
 
 /** Shared parameter: every host-aware tool accepts the same alias. */
 export const HOST_PARAM = Type.Optional(
@@ -13,12 +15,6 @@ export const HOST_PARAM = Type.Optional(
 /** Bound to this package so every tool reports the same version in its envelope. */
 export const { result, failure } = createResultFactory(TOOL_VERSION);
 
-/** Model-facing result shape: text for the model, structured details for rendering. */
-export const text = (value: unknown) => ({
-  content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
-  details: value,
-});
-
 /** A failed envelope, already shaped as a tool result. */
 export function failed(
   ctxCwd: string,
@@ -27,7 +23,7 @@ export function failed(
   code: string,
   details?: Partial<ResultInput>,
 ) {
-  return text(failure(ctxCwd, started, message, code, details));
+  return toolText(failure(ctxCwd, started, message, code, details));
 }
 
 /** Keeps a remote payload from flooding the model's context. */

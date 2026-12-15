@@ -80,8 +80,7 @@ test('the command wrapper adds exactly one shell layer around the script', () =>
 
 test('a command is executed, not left with the wrapper shell as its parent', () => {
   const script = buildRemoteScript({ cwd: '/tmp', executable: 'sh', args: ['-c', 'printf done'] });
-  const lines = script.split(' && ');
-  assert.equal(lines.at(-1), "exec 'sh' '-c' 'printf done'");
+  assert.match(script, /\{\nexec 'sh' '-c' 'printf done'\n\}$/);
 });
 
 test('a container command sets the working directory with docker exec -w', () => {

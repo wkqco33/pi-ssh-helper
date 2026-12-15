@@ -4,6 +4,7 @@ import { checkGitDrift } from '../ssh/git.ts';
 import type { RemoteProfile } from '../ssh/profile.ts';
 import {
   closeControlMaster,
+  containerUnavailable,
   diagnoseContainerFailure,
   probeHost,
   remoteRootOf,
@@ -85,7 +86,7 @@ async function turnOn(rest: string[], ctx: ExtensionCommandContext): Promise<voi
   if (probe.result.code !== 0) {
     if (!probe.result.timedOut && !probe.result.cancelled && profile.container !== undefined) {
       const diag = await diagnoseContainerFailure(profile);
-      if (diag.sshReachable) {
+      if (containerUnavailable(diag)) {
         ctx.ui.notify(
           `SSH: ${alias} is reachable, but container "${profile.container}" is ${diag.containerStatus ?? 'not running'}`,
           'error',
@@ -159,7 +160,7 @@ async function reconnect(ctx: ExtensionCommandContext): Promise<void> {
       active.profile.container !== undefined
     ) {
       const diag = await diagnoseContainerFailure(active.profile);
-      if (diag.sshReachable) {
+      if (containerUnavailable(diag)) {
         ctx.ui.notify(
           `SSH: ${active.profile.alias} is reachable, but container "${active.profile.container}" is ${diag.containerStatus ?? 'not running'}`,
           'error',

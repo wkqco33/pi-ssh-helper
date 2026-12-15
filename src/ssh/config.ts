@@ -239,7 +239,6 @@ async function loadSshConfigFile(
   filePath: string,
   visited: Set<string>,
   depth: number,
-  topLevel: boolean,
 ): Promise<SshConfigHost[]> {
   if (depth > MAX_INCLUDE_DEPTH) return [];
   const resolved = resolve(filePath);
@@ -250,10 +249,8 @@ async function loadSshConfigFile(
   try {
     text = await readFile(resolved, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (topLevel) return [];
-      return [];
-    }
+    // A missing top-level file or a missing include simply contributes no hosts.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw new Error(`${filePath}: ${(error as Error).message}`);
   }
 
@@ -277,7 +274,7 @@ async function loadSshConfigFile(
       for (const pattern of patterns) {
         const files = await resolveIncludePattern(pattern, baseDir);
         for (const file of files) {
-          hosts.push(...(await loadSshConfigFile(file, visited, depth + 1, false)));
+          hosts.push(...(await loadSshConfigFile(file, visited, depth + 1)));
         }
       }
     } else {
@@ -290,7 +287,7 @@ async function loadSshConfigFile(
 
 /** Reads `~/.ssh/config` (resolving `Include` directives); a missing file simply means no aliases. */
 export async function loadSshConfig(path: string): Promise<SshConfigHost[]> {
-  return loadSshConfigFile(path, new Set(), 0, true);
+  return loadSshConfigFile(path, new Set(), 0);
 }
 
 /** Host aliases known to either source, sorted for a stable listing. */

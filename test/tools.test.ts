@@ -218,6 +218,105 @@ test('omitting host uses the active remote host before falling back to defaultHo
   await rm(dir, { recursive: true, force: true });
 });
 
+test('a relative remote cwd is reported as SSH_INVALID_CWD instead of rejecting the tool call', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-relative-cwd-'));
+  const originalConfig = process.env.PI_SSH_HELPER_CONFIG;
+  const originalPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    if (originalConfig === undefined) delete process.env.PI_SSH_HELPER_CONFIG;
+    else process.env.PI_SSH_HELPER_CONFIG = originalConfig;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const configPath = join(dir, 'ssh-helper.json');
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      hosts: { robot: { hostname: '127.0.0.1', remoteWorkspace: '/home/robot/ws' } },
+    }),
+  );
+  process.env.PI_SSH_HELPER_CONFIG = configPath;
+  // Any ssh spawn would fail: the cwd check has to happen before the transport.
+  process.env.PATH = dir;
+
+  const { tools } = loadExtension();
+  const exec = tools.find((tool) => tool.name === 'ssh_exec');
+  assert.ok(exec);
+
+  const output = await callTool(exec, { host: 'robot', command: 'pwd', cwd: 'ws' }, dir);
+  const details = output.details as {
+    ok: boolean;
+    errors: { code: string; message: string }[];
+  };
+  assert.equal(details.ok, false);
+  assert.equal(details.errors[0].code, 'SSH_INVALID_CWD');
+  assert.match(details.errors[0].message, /absolute path/);
+});
+
+test('a running container whose probe fails is reported as a remote failure, not as not running', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-running-container-'));
+  const originalConfig = process.env.PI_SSH_HELPER_CONFIG;
+  const originalControl = process.env.PI_SSH_HELPER_CONTROL_DIR;
+  const originalSshConfig = process.env.PI_SSH_CONFIG;
+  const originalPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    if (originalConfig === undefined) delete process.env.PI_SSH_HELPER_CONFIG;
+    else process.env.PI_SSH_HELPER_CONFIG = originalConfig;
+    if (originalControl === undefined) delete process.env.PI_SSH_HELPER_CONTROL_DIR;
+    else process.env.PI_SSH_HELPER_CONTROL_DIR = originalControl;
+    if (originalSshConfig === undefined) delete process.env.PI_SSH_CONFIG;
+    else process.env.PI_SSH_CONFIG = originalSshConfig;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const configPath = join(dir, 'ssh-helper.json');
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      hosts: {
+        robot: {
+          hostname: '127.0.0.1',
+          remoteWorkspace: '/home/robot/ws',
+          container: 'cloi-robo-claw',
+          containerWorkdir: '/ws',
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(dir, 'ssh'),
+    [
+      '#!/bin/sh',
+      'case " $* " in',
+      '  *" -N -f "*) exit 0;;',
+      '  *" docker inspect "*) printf "running\\n"; exit 0;;',
+      'esac',
+      'printf "bash: docker: command not found\\n" >&2',
+      'exit 1',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  process.env.PI_SSH_HELPER_CONFIG = configPath;
+  process.env.PI_SSH_HELPER_CONTROL_DIR = join(dir, 'ctl');
+  process.env.PI_SSH_CONFIG = join(dir, 'no-ssh-config');
+  process.env.PATH = `${dir}:${originalPath ?? ''}`;
+
+  const { tools } = loadExtension();
+  const status = tools.find((tool) => tool.name === 'ssh_host_status');
+  assert.ok(status);
+
+  const output = await callTool(status, { host: 'robot' }, dir);
+  const details = output.details as {
+    ok: boolean;
+    errors: { code: string; message: string }[];
+  };
+  assert.equal(details.ok, false);
+  assert.equal(details.errors[0].code, 'SSH_UNREACHABLE');
+  assert.match(details.errors[0].message, /docker: command not found/);
+});
+
 test('cancelled ssh_exec reports SSH_CANCELLED instead of REMOTE_COMMAND_FAILED', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-ssh-cancel-'));
   const originalConfig = process.env.PI_SSH_HELPER_CONFIG;

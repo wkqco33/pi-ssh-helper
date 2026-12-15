@@ -86,7 +86,7 @@ test('a prelude line with quotes and spaces stays inside one shell argument', ()
   );
   assert.equal(
     remoteProbeCommand(profile, 'printf hi'),
-    `bash -lc 'source "/opt/my ros/setup.bash" && { printf hi; }'`,
+    `bash -lc 'source "/opt/my ros/setup.bash" && {\nprintf hi\n}'`,
   );
 
   // An apostrophe in a prelude must be escaped for the outer shell layer
@@ -118,9 +118,10 @@ test('exec runs ssh locally and sends the mapped cwd inside the remote command',
   const originalPath = process.env.PATH;
   try {
     // A fake `ssh` that prints its own argv, so the test observes exactly what
-    // would have been handed to the real client.
+    // would have been handed to the real client. Arguments are record-separated
+    // because a remote script itself can contain newlines.
     const fake = join(dir, 'ssh');
-    await writeFile(fake, '#!/bin/sh\nfor arg in "$@"; do printf "%s\\n" "$arg"; done\n');
+    await writeFile(fake, '#!/bin/sh\nfor arg in "$@"; do printf "%s\\036" "$arg"; done\n');
     await chmod(fake, 0o755);
     process.env.PATH = `${dir}:${originalPath ?? ''}`;
 
@@ -137,9 +138,9 @@ test('exec runs ssh locally and sends the mapped cwd inside the remote command',
     });
 
     assert.equal(result.code, 0);
-    const lines = result.stdout.trim().split('\n');
-    assert.equal(lines.at(-2), 'robot@10.0.0.5');
-    const remoteCommand = lines.at(-1) ?? '';
+    const args = result.stdout.split('\x1e').filter((arg) => arg !== '');
+    assert.equal(args.at(-2), 'robot@10.0.0.5');
+    const remoteCommand = args.at(-1) ?? '';
     assert.match(remoteCommand, /^bash -lc '/);
     // The remote side gets the remote path; the local one must not leak.
     assert.match(remoteCommand, /\/home\/robot\/ws\/pkg/);
@@ -190,7 +191,7 @@ test('a container exec sends docker exec with the mapped cwd to ssh', async () =
   const originalPath = process.env.PATH;
   try {
     const fake = join(dir, 'ssh');
-    await writeFile(fake, '#!/bin/sh\nfor arg in "$@"; do printf "%s\\n" "$arg"; done\n');
+    await writeFile(fake, '#!/bin/sh\nfor arg in "$@"; do printf "%s\\036" "$arg"; done\n');
     await chmod(fake, 0o755);
     process.env.PATH = `${dir}:${originalPath ?? ''}`;
 
@@ -206,7 +207,8 @@ test('a container exec sends docker exec with the mapped cwd to ssh', async () =
       timeoutMs: 20_000,
     });
 
-    const remoteCommand = result.stdout.trim().split('\n').at(-1) ?? '';
+    const args = result.stdout.split('\x1e').filter((arg) => arg !== '');
+    const remoteCommand = args.at(-1) ?? '';
     assert.match(remoteCommand, /^docker exec -w '\/ws' 'cloi-robo-claw' bash -lc /);
     assert.match(remoteCommand, /source \/opt\/ros\/jazzy\/setup\.bash/);
     assert.match(remoteCommand, /ros2/);

@@ -56,14 +56,14 @@ export function buildRosDiffScript(includeGraph: boolean): string {
     lines.push(
       [
         'if command -v ros2 >/dev/null 2>&1; then',
-        `printf '${TOPICS_START}\\n'`,
-        'ros2 topic list --no-daemon 2>/dev/null || true',
-        `printf '${TOPICS_END}\\n'`,
-        `printf '${NODES_START}\\n'`,
-        'ros2 node list --no-daemon 2>/dev/null || true',
-        `printf '${NODES_END}\\n'`,
+        `  printf '${TOPICS_START}\\n'`,
+        '  ros2 topic list --no-daemon 2>/dev/null || true',
+        `  printf '${TOPICS_END}\\n'`,
+        `  printf '${NODES_START}\\n'`,
+        '  ros2 node list --no-daemon 2>/dev/null || true',
+        `  printf '${NODES_END}\\n'`,
         'fi',
-      ].join('; '),
+      ].join('\n'),
     );
   }
   return lines.join('; ');

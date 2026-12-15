@@ -6,6 +6,25 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
+### Changed
+
+- `pi-helper-core` 의존성을 `^0.1.7`로 올리고, `src/tools/common.ts`의 로컬 `text()` 복사본을 코어의 `toolText` 재노출로 대체했습니다.
+- 원격 스크립트 조립(`cd`·환경 변수·`prelude`·`{ ... }` 그룹)을 `src/ssh/command.ts`의 공용 빌더로 통합해 `ssh_exec`, probe, 헬퍼 명령이 같은 검증과 그룹화를 사용합니다.
+- `ssh_exec`와 `ssh_ros_diff`의 `timeoutSeconds` 설명을 실제 동작에 맞게 수정했습니다(상한 초과 값은 clamp되지 않고 거부됩니다).
+
+### Fixed
+
+- `ssh_exec`에서 상대 경로 `cwd` 등 원격 셸 준비·전송 오류가 도구 프로미스 거부 대신 `SSH_INVALID_CWD`/`SSH_EXEC_FAILED` 실패 envelope으로 반환됩니다.
+- `ssh_host_status`·`ssh_detect_capabilities`·`ssh_ros_diff`·`/ssh-remote on|reconnect`에서 컨테이너가 `running`인데 probe가 실패한 경우 `SSH_CONTAINER_NOT_RUNNING`으로 오진단하지 않고 원격 명령 실패로 보고합니다.
+- `ssh_ros_diff`의 `includeGraph` 스크립트에서 `then;` 구문 오류를 수정해 topic/node 그래프 비교가 실제로 실행됩니다.
+- `loadSshConfigFile`의 의미 없는 `topLevel` 분기를 제거했습니다.
+
+### Added
+
+- `/ssh-remote on|off|reconnect|hosts`와 `matchHostByCwd`, `ssh_ros_diff`/`collectRosDiff`, 상대 cwd 오류, 실행 중 컨테이너 오진단에 대한 단위 테스트를 추가했습니다.
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
@@ -58,7 +77,7 @@ All notable changes are documented here. The format follows
 ### Fixed
 
 - `ssh_host_status` and `ssh_detect_capabilities` now pass the tool's abort signal through `probeHost()` / `inspectHost()`. They previously discarded it (`_signal`), so Esc did nothing at all and the tool stayed "running" until its 20 s / 30 s internal timeout.
-- `ssh_exec`: `timeoutSeconds` is capped at 600. A model-chosen hour-long timeout is indistinguishable from a hung tool call, and pi does not unblock a tool when the user presses Esc.
+- `ssh_exec`: `timeoutSeconds` is bounded at 600; larger values are rejected rather than clamped. A model-chosen hour-long timeout is indistinguishable from a hung tool call, and pi does not unblock a tool when the user presses Esc.
 - Requires `pi-helper-core` 0.1.5 or newer for the hard deadline: the runner escalates SIGTERM to SIGKILL and reports the collected output even when a descendant still holds an stdio pipe instead of waiting for a `close` event that may never arrive.
 
 ## [0.2.0] - 2026-10-22

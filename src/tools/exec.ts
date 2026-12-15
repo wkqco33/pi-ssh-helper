@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { classifyCommand } from 'pi-helper-core';
+import { classifyCommand, type RunResult } from 'pi-helper-core';
 import { loadHostCatalog, profileFor } from '../hosts.ts';
 import { defaultControlDirPath } from '../ssh/config.ts';
 import type { RemoteProfile } from '../ssh/profile.ts';
@@ -28,7 +28,7 @@ export function registerExecTool(pi: ExtensionAPI): void {
       ),
       timeoutSeconds: Type.Optional(
         Type.Number({
-          description: `Wall-clock timeout in seconds. Defaults to 120, capped at ${MAX_TIMEOUT_SECONDS}.`,
+          description: `Wall-clock timeout in seconds. Defaults to 120; values above ${MAX_TIMEOUT_SECONDS} are rejected.`,
         }),
       ),
       allowMutating: Type.Optional(
@@ -120,13 +120,30 @@ export function registerExecTool(pi: ExtensionAPI): void {
       }
 
       const effectiveCwd = params.cwd ?? container?.workdir ?? profile.remoteWorkspace;
-      const run = await runRemoteShell(profile, defaultControlDirPath(), {
-        command: params.command,
-        cwd: effectiveCwd,
-        timeoutMs: timeoutSeconds * 1000,
-        signal,
-        container,
-      });
+      let run: RunResult;
+      try {
+        run = await runRemoteShell(profile, defaultControlDirPath(), {
+          command: params.command,
+          cwd: effectiveCwd,
+          timeoutMs: timeoutSeconds * 1000,
+          signal,
+          container,
+        });
+      } catch (error) {
+        const message = (error as Error).message;
+        const code = /cwd must be an absolute path/.test(message)
+          ? 'SSH_INVALID_CWD'
+          : 'SSH_EXEC_FAILED';
+        return failed(ctx.cwd, started, message, code, {
+          data: {
+            alias: profile.alias,
+            hostname: profile.hostname,
+            command: params.command,
+            cwd: effectiveCwd,
+            container: container?.name ?? null,
+          },
+        });
+      }
 
       const stdout = clip(run.stdout);
       const stderr = clip(run.stderr);
