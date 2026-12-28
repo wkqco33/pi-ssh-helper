@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
 ### Changed
 
 - `pi-helper-core` 의존성을 `^0.2.0`으로 올렸습니다.
